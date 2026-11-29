@@ -2,17 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
+import { $profiles } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import { PreviewAttachment } from './preview-attachment'
 
-const { assertSessionOwnerResolved, resolveSessionOwner, saveGatewayFile } = vi.hoisted(() => ({
-  assertSessionOwnerResolved: vi.fn((owner: unknown) => {
-    if (!owner) {
-      throw new Error('Session owner could not be resolved')
-    }
-  }),
-  resolveSessionOwner: vi.fn(),
+const { notifyError, saveGatewayFile } = vi.hoisted(() => ({
+  notifyError: vi.fn(),
   saveGatewayFile: vi.fn(async () => ({ path: '/Users/me/Downloads/report.ps1', saved: true }))
 }))
 
@@ -24,8 +21,6 @@ vi.mock('@/app/chat/session-view', () => ({
   })
 }))
 
-vi.mock('@/app/session/hooks/use-session-actions/utils', () => ({ resolveSessionOwner }))
-
 vi.mock('@/lib/desktop-fs', () => ({
   isDesktopFsRemoteMode: () => true,
   readDesktopDir: vi.fn(),
@@ -33,7 +28,7 @@ vi.mock('@/lib/desktop-fs', () => ({
   readDesktopFileText: vi.fn()
 }))
 
-vi.mock('@/store/session-owner-resolution', () => ({ assertSessionOwnerResolved }))
+vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError }))
 
 vi.mock('@/store/preview', () => ({
   $previewTabSources: atom<string[]>([]),
@@ -44,13 +39,15 @@ vi.mock('@/store/preview', () => ({
 describe('PreviewAttachment remote profile download', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    resolveSessionOwner.mockResolvedValue('ms-admin')
+    setSessionOwnerResolver(() => 'ms-admin')
     window.hermesDesktop = { saveGatewayFile } as never
     $connection.set({ connectionId: 'ambient-host', mode: 'remote', profile: 'default' } as never)
   })
 
   afterEach(() => {
     cleanup()
+    setSessionOwnerResolver(null)
+    $profiles.set([])
     $connection.set(null)
   })
 
@@ -72,18 +69,14 @@ describe('PreviewAttachment remote profile download', () => {
         suggestedName: 'report.ps1'
       })
     )
-    expect(assertSessionOwnerResolved).toHaveBeenCalledWith('ms-admin', {
-      method: 'file.download',
-      sessionId: 'ms-session'
-    })
   })
 
   it('pins an exact owner to its connection and target profile', async () => {
-    resolveSessionOwner.mockResolvedValue({
+    setSessionOwnerResolver(() => ({
       connectionId: 'ms-host',
       profile: 'desktop-ms',
       targetProfile: 'ms-admin'
-    })
+    }))
     render(<PreviewAttachment target="/home/gwen/projects/report.ps1" />)
     await clickDownload()
 
@@ -99,11 +92,12 @@ describe('PreviewAttachment remote profile download', () => {
   })
 
   it('fails closed instead of downloading through the ambient backend when ownership is unresolved', async () => {
-    resolveSessionOwner.mockResolvedValue(undefined)
+    $profiles.set([{ name: 'default' }, { name: 'ms-admin' }] as never)
+    setSessionOwnerResolver(() => undefined)
     render(<PreviewAttachment target="/home/gwen/projects/report.ps1" />)
     await clickDownload()
 
-    await waitFor(() => expect(assertSessionOwnerResolved).toHaveBeenCalled())
+    await waitFor(() => expect(notifyError).toHaveBeenCalled())
     expect(saveGatewayFile).not.toHaveBeenCalled()
   })
 })

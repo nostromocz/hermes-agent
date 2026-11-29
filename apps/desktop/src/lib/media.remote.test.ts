@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
+import { $profiles } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import {
@@ -376,7 +378,9 @@ describe('downloadGatewayMediaFile', () => {
   })
 
   afterEach(() => {
+    setSessionOwnerResolver(null)
     vi.unstubAllGlobals()
+    $profiles.set([])
     $connection.set(null)
   })
 
@@ -400,5 +404,63 @@ describe('downloadGatewayMediaFile', () => {
     await expect(downloadGatewayMediaFile('/Users/me/project/report.md')).rejects.toThrow(
       'Desktop file download bridge'
     )
+  })
+
+  it("sends a transcript session id with its legacy owner profile, not the window's route", async () => {
+    setSessionOwnerResolver(id => (id === 'sess-other' ? 'research' : null))
+
+    await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'sess-other' })
+
+    expect(saveGatewayFile).toHaveBeenCalledWith({
+      path: '/srv/out/report.zip',
+      profile: 'research',
+      sessionId: 'sess-other',
+      suggestedName: 'report.zip'
+    })
+  })
+
+  it('pins a transcript download to its exact owner connection and backend profile', async () => {
+    setSessionOwnerResolver(id =>
+      id === 'sess-other'
+        ? { connectionId: 'research-ssh', profile: 'desktop-research', targetProfile: 'research' }
+        : null
+    )
+
+    await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'sess-other' })
+
+    expect(saveGatewayFile).toHaveBeenCalledWith({
+      connectionId: 'research-ssh',
+      path: '/srv/out/report.zip',
+      profile: 'research',
+      sessionId: 'sess-other',
+      suggestedName: 'report.zip'
+    })
+  })
+
+  it('fails closed instead of pairing an unresolved transcript id with the window profile', async () => {
+    $profiles.set([{ name: 'default' }, { name: 'research' }] as never)
+    setSessionOwnerResolver(() => null)
+
+    await expect(downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'missing-owner' })).rejects.toThrow(
+      'Session owner could not be resolved'
+    )
+    expect(saveGatewayFile).not.toHaveBeenCalled()
+  })
+
+  it('preserves an explicitly pinned origin instead of re-resolving its session', async () => {
+    setSessionOwnerResolver(() => 'research')
+
+    await downloadGatewayMediaFile('/srv/out/report.zip', {
+      owner: { connectionId: 'artifacts-ssh', profile: 'artifacts' },
+      sessionId: 'sess-a'
+    })
+
+    expect(saveGatewayFile).toHaveBeenCalledWith({
+      connectionId: 'artifacts-ssh',
+      path: '/srv/out/report.zip',
+      profile: 'artifacts',
+      sessionId: 'sess-a',
+      suggestedName: 'report.zip'
+    })
   })
 })

@@ -9,6 +9,7 @@ import { LruCache } from '@/lib/lru-cache'
 import { capitalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 
 export type MediaKind = 'audio' | 'image' | 'video' | 'file'
 
@@ -452,7 +453,25 @@ export async function downloadGatewayMediaFile(
   }
 
   const conn = $connection.get()
-  const owner = origin.owner ?? { connectionId: conn?.connectionId, profile: origin.profile ?? conn?.profile }
+  const needsTranscriptOwner = Boolean(origin.sessionId && !origin.owner && !origin.profile)
+  const transcriptOwner = needsTranscriptOwner ? sessionFileOwnerScope(origin.sessionId!) : null
+
+  if (needsTranscriptOwner) {
+    const resolutionScope = transcriptOwner?.connectionId
+      ? { connectionId: transcriptOwner.connectionId, profile: transcriptOwner.profile }
+      : transcriptOwner?.profile
+
+    assertSessionOwnerResolved(resolutionScope, {
+      method: 'file.download',
+      sessionId: origin.sessionId
+    })
+  }
+
+  // A transcript id is meaningful only on its owner's backend/profile. Keep a
+  // legacy profile-only owner profile-only: borrowing the window's connection
+  // would recreate the cross-backend routing guess this resolution prevents.
+  const owner = origin.owner ??
+    transcriptOwner ?? { connectionId: conn?.connectionId, profile: origin.profile ?? conn?.profile }
 
   return window.hermesDesktop.saveGatewayFile({
     ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
